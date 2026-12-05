@@ -99,7 +99,7 @@ function SettingsCenter() {
 
 function HelpCenter({ createRequest = 0, onCreateHandled }: { createRequest?: number; onCreateHandled?: () => void }) {
   const [accountId, setAccountId] = useState("");
-  const [name, setName] = useState("Gabriel Silva");
+  const [name, setName] = useState("Leonardo Andrade");
   const [email, setEmail] = useState("master@liverpoll.com");
   const [category, setCategory] = useState("Problema técnico");
   const [subject, setSubject] = useState("");
