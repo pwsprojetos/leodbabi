@@ -20,7 +20,7 @@ type ModuleConfig = {
 const modules: Record<Exclude<SectionKey, "overview">, ModuleConfig> = {
   orders: {
     title: "Pedidos", description: "Acompanhe e processe os pedidos do Mercado Liverpoll.", icon: ClipboardList, action: "Novo pedido",
-    columns: ["Pedido", "Cliente", "Loja", "Total", "Status"],
+    columns: ["Pedido", "Cliente", "Loja", "Produtos", "Total", "Status"],
     rows: [["#MC-20491", "Mariana Costa", "Unidade Jardins", "R$ 248,90", "Pago"], ["#MC-20490", "Ricardo Alves", "Unidade Centro", "R$ 86,40", "Separando"], ["#MC-20489", "Camila Oliveira", "Unidade Jardins", "R$ 412,75", "Pago"]],
     formTitle: "Criar novo pedido", fields: ["Cliente", "Loja", "Produto", "Quantidade"],
   },
@@ -86,14 +86,14 @@ const money = (value: string | number | boolean | null) => new Intl.NumberFormat
 const decimalInput = (value: string) => value.includes(",") ? value.replace(/\./g, "").replace(",", ".") : value;
 
 function apiRow(section: string, item: ApiRecord): string[] {
-  if (section === "orders") return [String(item.numero || ""), String(item.cliente_nome || ""), String(item.loja_nome || ""), money(item.total), String(item.status || "")];
+  if (section === "orders") return [String(item.numero || ""), String(item.cliente_nome || ""), String(item.loja_nome || ""), String(item.itens_resumo || "Sem itens"), money(item.total), String(item.status || "")];
   if (section === "products") {
     const stock = Number(item.estoque_atual || 0);
     const unit = String(item.unidade_medida || "un");
     return [String(item.nome || ""), String(item.categoria_nome || ""), `${stock.toLocaleString("pt-BR")} ${unit}`, money(item.preco), !item.ativo ? "Inativo" : stock === 0 ? "Sem estoque" : stock <= 15 ? "Baixo estoque" : "Disponível"];
   }
   if (section === "customers") return [String(item.nome || ""), String(item.email || item.telefone || "—"), String(item.total_pedidos || 0), item.ultima_compra_em ? new Date(String(item.ultima_compra_em)).toLocaleDateString("pt-BR") : "—", Number(item.total_pedidos || 0) >= 15 ? "Frequente" : Number(item.total_pedidos || 0) <= 2 ? "Novo" : "Regular"];
-  return [String(item.nome || ""), String(item.endereco || ""), String(item.responsavel_nome || "—"), "—", String(item.status || "")];
+  return [String(item.nome || ""), String(item.endereco || ""), String(item.responsavel_nome || "�"), String(item.pedidos_hoje ?? 0), String(item.status || "")];
 }
 
 function SettingsCenter() {
@@ -335,6 +335,12 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
   const [loaded, setLoaded] = useState(false);
   const [remoteRecords, setRemoteRecords] = useState<ApiRecord[]>([]);
   const [apiError, setApiError] = useState("");
+  const [optionsError, setOptionsError] = useState("");
+  const [formChoices, setFormChoices] = useState<{ customers: ApiRecord[]; stores: ApiRecord[]; products: ApiRecord[]; categories: ApiRecord[] }>({ customers: [], stores: [], products: [], categories: [] });
+  const [formChoicesLoading, setFormChoicesLoading] = useState(false);
+  const [skuSelection, setSkuSelection] = useState("novo");
+  const [categorySelection, setCategorySelection] = useState("");
+  const [orderItems, setOrderItems] = useState<{ productId: string; quantity: string }[]>([{ productId: "", quantity: "1" }]);
 
   async function reloadFromApi() {
     if (!endpoint) return;
@@ -371,8 +377,71 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
   }, [storageKey, endpoint]);
 
   useEffect(() => {
-    if (!createRequest || section === "help" || section === "promotions") return;
+    if (!endpoint) return;
+    let timer: number;
+    const refreshAtNextMidnight = () => {
+      const now = new Date();
+      const nextMidnight = new Date(now);
+      nextMidnight.setHours(24, 0, 0, 0);
+      timer = window.setTimeout(async () => {
+        try {
+          await reloadFromApi();
+        } catch (cause) {
+          setApiError(cause instanceof Error ? cause.message : "Falha ao atualizar os registros da API.");
+        }
+        refreshAtNextMidnight();
+      }, Math.max(0, nextMidnight.getTime() - now.getTime()));
+    };
+    refreshAtNextMidnight();
+    return () => window.clearTimeout(timer);
+  }, [endpoint, section]);
+
+  useEffect(() => {
+    if (!popupOpen || (section !== "orders" && section !== "products")) return;
+    let cancelled = false;
+    setFormChoicesLoading(true);
+    setOptionsError("");
+    const loadChoices = async () => {
+      try {
+        if (section === "orders") {
+          const [customers, stores, products] = await Promise.all([
+            apiRequest<ApiPage<ApiRecord>>("/clientes/"),
+            apiRequest<ApiPage<ApiRecord>>("/lojas/"),
+            apiRequest<ApiPage<ApiRecord>>("/produtos/"),
+          ]);
+          if (!cancelled) setFormChoices(current => ({ ...current, customers: apiResults(customers), stores: apiResults(stores), products: apiResults(products) }));
+        } else {
+          const [products, categories] = await Promise.all([
+            apiRequest<ApiPage<ApiRecord>>("/produtos/"),
+            apiRequest<ApiPage<ApiRecord>>("/categorias/"),
+          ]);
+          if (!cancelled) {
+            const categoryRows = apiResults(categories);
+            setFormChoices(current => ({ ...current, products: apiResults(products), categories: categoryRows }));
+            setCategorySelection(current => current || String(categoryRows[0]?.id ?? "nova"));
+          }
+        }
+      } catch (cause) {
+        if (!cancelled) setOptionsError(cause instanceof Error ? cause.message : "Não foi possível carregar as opções do banco.");
+      } finally {
+        if (!cancelled) setFormChoicesLoading(false);
+      }
+    };
+    void loadChoices();
+    return () => { cancelled = true; };
+  }, [popupOpen, section]);
+
+  function openForm() {
+    setSkuSelection("novo");
+    setCategorySelection("");
+    setOrderItems([{ productId: "", quantity: "1" }]);
+    setOptionsError("");
     setPopupOpen(true);
+  }
+
+  useEffect(() => {
+    if (!createRequest || section === "help" || section === "promotions") return;
+    openForm();
     onCreateHandled?.();
   }, [createRequest, onCreateHandled, section]);
 
@@ -382,7 +451,8 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const values = Array.from(new FormData(event.currentTarget).values()).map(value => String(value).trim());
+    const formData = new FormData(event.currentTarget);
+    const values = Array.from(formData.values()).map(value => String(value).trim());
     if (endpoint) {
       setApiError("");
       try {
@@ -393,24 +463,47 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
           const [nome, endereco, responsavel_nome, status] = values;
           await apiRequest("/lojas/", { method: "POST", body: JSON.stringify({ nome, endereco, responsavel_nome, status }) });
         } else if (section === "products") {
-          const [sku, nome, categoryName, price, openingStock] = values;
-          const categoryPage = await apiRequest<ApiPage<ApiRecord>>("/categorias/");
-          const category = apiResults(categoryPage).find(item => String(item.nome).toLocaleLowerCase() === categoryName.toLocaleLowerCase());
-          if (!category) throw new Error(`Categoria "${categoryName}" não encontrada no banco.`);
-          const created = await apiRequest<ApiRecord>("/produtos/", { method: "POST", body: JSON.stringify({ sku, nome, categoria: category.id, preco: decimalInput(price), unidade_medida: "un" }) });
+          const selectedProduct = formChoices.products.find(item => String(item.id) === skuSelection);
+          const sku = selectedProduct ? String(selectedProduct.sku) : String(formData.get("Novo SKU") || "").trim();
+          const nome = String(formData.get("Nome do produto") || "").trim();
+          const price = String(formData.get("Preço") || "").trim();
+          const openingStock = String(formData.get("Estoque inicial") || "0").trim();
+          if (!sku) throw new Error("Informe um SKU para o produto.");
+          let categoryId: number;
+          if (categorySelection === "nova") {
+            const categoryName = String(formData.get("Nova categoria") || "").trim();
+            if (!categoryName) throw new Error("Informe o nome da nova categoria.");
+            const category = await apiRequest<ApiRecord>("/categorias/", { method: "POST", body: JSON.stringify({ nome: categoryName }) });
+            categoryId = Number(category.id);
+          } else {
+            categoryId = Number(categorySelection);
+            if (!categoryId) throw new Error("Selecione uma categoria.");
+          }
+          const productPayload = { sku, nome, categoria: categoryId, preco: decimalInput(price), unidade_medida: "un" };
+          const savedProduct = selectedProduct
+            ? await apiRequest<ApiRecord>(`/produtos/${selectedProduct.id}/`, { method: "PATCH", body: JSON.stringify({ nome, categoria: categoryId, preco: decimalInput(price) }) })
+            : await apiRequest<ApiRecord>("/produtos/", { method: "POST", body: JSON.stringify(productPayload) });
           const amount = Number(decimalInput(openingStock));
-          if (amount > 0) await apiRequest(`/produtos/${created.id}/movimentar-estoque/`, { method: "POST", body: JSON.stringify({ tipo: "ENTRADA", quantidade: amount, motivo: "Estoque inicial do produto" }) });
+          if (amount > 0) await apiRequest(`/produtos/${savedProduct.id}/movimentar-estoque/`, { method: "POST", body: JSON.stringify({ tipo: "ENTRADA", quantidade: amount, motivo: selectedProduct ? "Reposição de estoque pelo cadastro do produto" : "Estoque inicial do produto" }) });
         } else if (section === "orders") {
-          const [customerName, storeName, productName, quantityInput] = values;
-          const [customerPage, storePage, productPage] = await Promise.all([
-            apiRequest<ApiPage<ApiRecord>>("/clientes/"), apiRequest<ApiPage<ApiRecord>>("/lojas/"), apiRequest<ApiPage<ApiRecord>>("/produtos/"),
-          ]);
-          const customer = apiResults(customerPage).find(item => String(item.nome).toLocaleLowerCase() === customerName.toLocaleLowerCase());
-          const store = apiResults(storePage).find(item => String(item.nome).toLocaleLowerCase() === storeName.toLocaleLowerCase());
-          const product = apiResults(productPage).find(item => String(item.nome).toLocaleLowerCase() === productName.toLocaleLowerCase());
-          if (!customer || !store || !product) throw new Error("Confira se cliente, loja e produto existem no banco de dados.");
-          const order = await apiRequest<ApiRecord>("/pedidos/", { method: "POST", body: JSON.stringify({ cliente: customer.id, loja: store.id, status: "Pendente" }) });
-          await apiRequest("/itens-pedido/", { method: "POST", body: JSON.stringify({ pedido: order.id, produto: product.id, quantidade: Number(decimalInput(quantityInput)), preco_unitario: product.preco }) });
+          const customerId = Number(formData.get("Cliente"));
+          const storeId = Number(formData.get("Loja"));
+          const validItems = orderItems.map(line => ({
+            product: formChoices.products.find(item => String(item.id) === line.productId && item.ativo !== false),
+            quantity: Number(line.quantity),
+          }));
+          if (!customerId || !storeId || validItems.length === 0 || validItems.some(item => !item.product || !Number.isInteger(item.quantity) || item.quantity <= 0)) {
+            throw new Error("Selecione cliente e loja, escolha cada produto e informe quantidades inteiras maiores que zero.");
+          }
+          await apiRequest("/pedidos/com-itens/", {
+            method: "POST",
+            body: JSON.stringify({
+              cliente: customerId,
+              loja: storeId,
+              status: "Pendente",
+              itens: validItems.map(item => ({ produto: item.product!.id, quantidade: item.quantity })),
+            }),
+          });
         }
         await reloadFromApi();
         setSaved(true);
@@ -433,6 +526,29 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
     window.setTimeout(() => { setPopupOpen(false); setSaved(false); }, 900);
   }
 
+  function renderConfigField(field: string) {
+    const inputClass = "mt-2 w-full rounded-xl border border-[#dfe7e1] px-3 py-2.5 text-sm font-normal outline-none focus:border-[#16865b]";
+    const labelClass = "text-xs font-semibold text-[#526157]";
+    const currentProduct = section === "products" ? formChoices.products.find(item => String(item.id) === skuSelection) : undefined;
+
+    if (section === "orders") {
+      if (field === "Produto" || field === "Quantidade") return null;
+      const options = field === "Cliente" ? formChoices.customers.filter(item => item.ativo !== false) : formChoices.stores.filter(item => item.ativo !== false);
+      const placeholder = field === "Cliente" ? "Selecione o cliente" : field === "Loja" ? "Selecione a loja" : "Selecione o produto";
+      return <label key={field} className={labelClass}>{field}<select name={field} required disabled={formChoicesLoading || options.length === 0} className={`${inputClass} bg-white disabled:opacity-60`}><option value="">{formChoicesLoading ? "Carregando opções..." : options.length ? placeholder : "Nenhuma opção cadastrada"}</option>{options.map(item => <option key={String(item.id)} value={String(item.id)}>{String(item.nome || "")}</option>)}</select></label>;
+    }
+
+    if (section === "products" && field === "SKU") return <label key={`${field}-${skuSelection}`} className={labelClass}>SKU do produto<select value={skuSelection} onChange={event => { const value = event.target.value; setSkuSelection(value); const selected = formChoices.products.find(item => String(item.id) === value); if (selected) setCategorySelection(String(selected.categoria || "")); }} className={`${inputClass} bg-white`}><option value="novo">Adicionar novo SKU...</option>{formChoices.products.map(item => <option key={String(item.id)} value={String(item.id)}>{item.sku} · {item.nome}</option>)}</select>{currentProduct ? <input readOnly value={String(currentProduct.sku || "")} aria-label="SKU selecionado" className={`${inputClass} bg-[#f7faf7]`} /> : <input name="Novo SKU" required maxLength={40} className={inputClass} placeholder="Digite o novo SKU" />}</label>;
+
+    if (section === "products" && field === "Categoria") return <label key={field} className={labelClass}>Categoria<select value={categorySelection} onChange={event => setCategorySelection(event.target.value)} required disabled={formChoicesLoading} className={`${inputClass} bg-white disabled:opacity-60`}><option value="">Selecione uma categoria</option>{formChoices.categories.filter(item => item.ativo !== false).map(item => <option key={String(item.id)} value={String(item.id)}>{String(item.nome || "")}</option>)}<option value="nova">Adicionar nova categoria...</option></select>{categorySelection === "nova" && <input name="Nova categoria" required maxLength={80} className={inputClass} placeholder="Digite o nome da nova categoria" />}</label>;
+
+    const isProductEdit = section === "products" && currentProduct !== undefined;
+    const displayField = field === "Estoque inicial" && isProductEdit ? "Adicionar ao estoque" : field;
+    const defaultValue = currentProduct ? field === "Nome do produto" ? String(currentProduct.nome || "") : field === "Preço" ? String(currentProduct.preco || "") : field === "Estoque inicial" ? "0" : undefined : undefined;
+    const numeric = field === "Preço" || field === "Estoque inicial";
+    return <label key={`${field}-${skuSelection}`} className={labelClass}>{displayField}<input name={field} type={numeric ? "number" : "text"} min={numeric ? "0" : undefined} step={field === "Preço" ? "0.01" : field === "Estoque inicial" ? "0.001" : undefined} defaultValue={defaultValue} required className={inputClass} placeholder={`Informe ${displayField.toLowerCase()}`} /></label>;
+  }
+
   if (section === "help") return <HelpCenter createRequest={createRequest} onCreateHandled={onCreateHandled} />;
   if (section === "promotions") return <PromotionsCenter createRequest={createRequest} onCreateHandled={onCreateHandled} />;
   if (section === "settings") return <SettingsCenter />;
@@ -440,11 +556,11 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
   return <div className="mx-auto max-w-[1440px] p-5 sm:p-8">
     <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
       <div><div className="mb-2 flex items-center gap-2 text-sm font-medium text-[#16865b]"><Icon size={16} /> Núcleo operacional</div><h2 className="text-[28px] font-extrabold tracking-[-.05em] sm:text-[32px]">{config.title}</h2><p className="mt-2 text-sm text-[#849087]">{config.description}</p></div>
-      <button onClick={() => setPopupOpen(true)} className="flex items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-4 py-2.5 text-sm font-semibold text-white shadow-sm"><Plus size={16} /> {config.action}</button>
+      <button onClick={openForm} className="flex items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-4 py-2.5 text-sm font-semibold text-white shadow-sm"><Plus size={16} /> {config.action}</button>
     </div>
     {apiError && <p role="alert" className="mb-5 rounded-xl bg-[#fff1ee] p-3 text-sm text-[#a34d45]">{apiError}</p>}
     <div className="mb-6 grid gap-4 sm:grid-cols-3"><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">{activeLabel}</p><strong className="mt-2 block text-2xl">{activeTotal}</strong></div><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">Movimentações hoje</p><strong className="mt-2 block text-2xl">{moduleMetric ? moduleMetric.movimentacoes_hoje.toLocaleString("pt-BR") : "-"}</strong></div><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">Status da operação</p><strong className="mt-2 block text-2xl text-[#16865b]">{moduleMetric?.status_operacao ?? "-"}</strong></div></div>
-    <section className="soft-shadow overflow-hidden rounded-2xl border border-[#e9eeeb] bg-white"><div className="flex items-center justify-between border-b border-[#eef2ef] p-5 sm:p-6"><div><h3 className="text-base font-bold">Registros recentes</h3><p className="mt-1 text-xs text-[#849087]">Atualizações do núcleo de {config.title.toLowerCase()}</p></div><button onClick={() => setPopupOpen(true)} className="text-xs font-bold text-[#16865b]">Adicionar <ChevronRight className="ml-1 inline" size={13} /></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left"><thead><tr className="border-b border-[#eef2ef] text-[11px] uppercase tracking-wider text-[#9ca9a1]">{config.columns.map(column => <th key={column} className="px-6 py-3 font-semibold">{column}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={`${row[0]}-${rowIndex}`} className="border-b border-[#f1f4f2] last:border-0">{row.map((cell, index) => <td key={`${row[0]}-${index}`} className={`px-6 py-4 text-xs ${index === 0 ? "font-bold" : "text-[#718077]"}`}>{cell}</td>)}</tr>)}</tbody></table></div></section>
-    {popupOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#173c2c]/40 p-4" role="dialog" aria-modal="true"><form onSubmit={submit} className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-6 flex items-start justify-between"><div><h3 className="text-lg font-extrabold">{config.formTitle}</h3><p className="mt-1 text-xs text-[#849087]">Preencha os dados para continuar.</p></div><button type="button" onClick={() => setPopupOpen(false)} aria-label="Fechar popup" className="rounded-lg p-1 text-[#849087] hover:bg-[#f1f5f1]"><X size={19} /></button></div><div className="grid gap-4 sm:grid-cols-2">{config.fields.map(field => <label key={field} className="text-xs font-semibold text-[#526157]">{field}<input name={field} required className="mt-2 w-full rounded-xl border border-[#dfe7e1] px-3 py-2.5 text-sm font-normal outline-none focus:border-[#16865b]" placeholder={`Informe ${field.toLowerCase()}`} /></label>)}</div><button className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-4 py-3 text-sm font-bold text-white">{saved ? <><Check size={17} /> Salvo com sucesso</> : <><Save size={17} /> Salvar</>}</button></form></div>}
+    <section className="soft-shadow overflow-hidden rounded-2xl border border-[#e9eeeb] bg-white"><div className="flex items-center justify-between border-b border-[#eef2ef] p-5 sm:p-6"><div><h3 className="text-base font-bold">Registros recentes</h3><p className="mt-1 text-xs text-[#849087]">Atualizações do núcleo de {config.title.toLowerCase()}</p></div><button onClick={openForm} className="text-xs font-bold text-[#16865b]">Adicionar <ChevronRight className="ml-1 inline" size={13} /></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left"><thead><tr className="border-b border-[#eef2ef] text-[11px] uppercase tracking-wider text-[#9ca9a1]">{config.columns.map(column => <th key={column} className="px-6 py-3 font-semibold">{column}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={`${row[0]}-${rowIndex}`} className="border-b border-[#f1f4f2] last:border-0">{row.map((cell, index) => <td key={`${row[0]}-${index}`} className={`px-6 py-4 text-xs ${index === 0 ? "font-bold" : "text-[#718077]"}`}>{cell}</td>)}</tr>)}</tbody></table></div></section>
+    {popupOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#173c2c]/40 p-4" role="dialog" aria-modal="true"><form onSubmit={submit} className={`w-full ${section === "orders" ? "max-w-2xl" : "max-w-lg"} rounded-2xl bg-white p-6 shadow-2xl`}><div className="mb-6 flex items-start justify-between"><div><h3 className="text-lg font-extrabold">{section === "products" && skuSelection !== "novo" ? "Atualizar produto" : config.formTitle}</h3><p className="mt-1 text-xs text-[#849087]">Preencha os dados para continuar.</p></div><button type="button" onClick={() => setPopupOpen(false)} aria-label="Fechar popup" className="rounded-lg p-1 text-[#849087] hover:bg-[#f1f5f1]"><X size={19} /></button></div><div>{optionsError && <p role="alert" className="mb-4 rounded-xl bg-[#fff1ee] p-3 text-sm text-[#a34d45]">{optionsError}</p>}{formChoicesLoading && (section === "orders" || section === "products") && <p className="mb-3 text-xs text-[#849087]">Carregando opções cadastradas...</p>}<div className="grid gap-4 sm:grid-cols-2">{config.fields.map(renderConfigField)}{section === "orders" && <div className="sm:col-span-2"><div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[#526157]">Produtos do pedido</p><button type="button" onClick={() => setOrderItems(current => [...current, { productId: "", quantity: "1" }])} className="rounded-lg border border-[#dfe7e1] px-3 py-2 text-xs font-semibold text-[#16865b]">+ Adicionar produto</button></div><div className="space-y-3">{orderItems.map((line, index) => <div key={index} className="grid grid-cols-[minmax(0,1fr)_100px_36px] items-end gap-2"><label className="text-xs font-semibold text-[#526157]">Produto<select required value={line.productId} disabled={formChoicesLoading} onChange={event => setOrderItems(current => current.map((item, itemIndex) => itemIndex === index ? { ...item, productId: event.target.value } : item))} className="mt-2 w-full rounded-xl border border-[#dfe7e1] bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-[#16865b] disabled:opacity-60"><option value="">Selecione o produto</option>{formChoices.products.filter(item => item.ativo !== false).map(item => <option key={String(item.id)} value={String(item.id)}>{String(item.nome || "")}</option>)}</select></label><label className="text-xs font-semibold text-[#526157]">Quantidade<input type="number" min="1" step="1" inputMode="numeric" required value={line.quantity} onChange={event => setOrderItems(current => current.map((item, itemIndex) => itemIndex === index ? { ...item, quantity: event.target.value } : item))} className="mt-2 w-full rounded-xl border border-[#dfe7e1] px-3 py-2.5 text-sm font-normal outline-none focus:border-[#16865b]" /></label><button type="button" aria-label={`Remover produto ${index + 1}`} disabled={orderItems.length === 1} onClick={() => setOrderItems(current => current.filter((_, itemIndex) => itemIndex !== index))} className="mb-1 flex h-9 w-9 items-center justify-center rounded-lg border border-[#dfe7e1] text-[#849087] disabled:opacity-40"><Trash2 size={15} /></button></div>)}</div></div>}</div></div><button className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-4 py-3 text-sm font-bold text-white">{saved ? <><Check size={17} /> Salvo com sucesso</> : <><Save size={17} /> Salvar</>}</button></form></div>}
   </div>;
 }

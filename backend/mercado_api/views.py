@@ -1,7 +1,10 @@
+from datetime import timedelta
+
 import bcrypt
 import jwt
 from django.conf import settings
 from django.db import DatabaseError, IntegrityError, connection, transaction
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -196,11 +199,22 @@ class DashboardView(APIView):
                 }
                 for row in cursor.fetchall()
             }
-            # Em pedidos, atividade de hoje significa novos pedidos criados hoje,
-            # não eventos de auditoria que podem incluir os registros de demonstração.
-            cursor.execute("SELECT COUNT(*) FROM dbo.pedidos WHERE criado_em::date = CURRENT_DATE")
-            if "pedidos" in module_metrics:
-                module_metrics["pedidos"]["movimentacoes_hoje"] = cursor.fetchone()[0]
+            # O KPI diário representa novos cadastros feitos hoje em cada módulo.
+            # A view legada inclui eventos de auditoria e movimentações de estoque.
+            inicio_dia = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+            inicio_proximo_dia = inicio_dia + timedelta(days=1)
+            cursor.execute("""
+                SELECT 'pedidos', COUNT(*) FROM dbo.pedidos WHERE criado_em >= %s AND criado_em < %s
+                UNION ALL
+                SELECT 'produtos', COUNT(*) FROM dbo.produtos WHERE criado_em >= %s AND criado_em < %s
+                UNION ALL
+                SELECT 'clientes', COUNT(*) FROM dbo.clientes WHERE criado_em >= %s AND criado_em < %s
+                UNION ALL
+                SELECT 'lojas', COUNT(*) FROM dbo.lojas WHERE criado_em >= %s AND criado_em < %s
+            """, [inicio_dia, inicio_proximo_dia] * 4)
+            for module, count in cursor.fetchall():
+                if module in module_metrics:
+                    module_metrics[module]["movimentacoes_hoje"] = count
         return Response({"resumo": summary, "vendas_por_dia": sales, "categorias": categories, "modulos": module_metrics})
 
 
@@ -261,6 +275,16 @@ class LojaViewSet(AuditedModelViewSet):
     queryset = Loja.objects.order_by("nome")
     serializer_class = LojaSerializer
 
+    def get_queryset(self):
+        inicio_dia = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+        inicio_proximo_dia = inicio_dia + timedelta(days=1)
+        return Loja.objects.annotate(
+            pedidos_hoje=Count(
+                "pedido",
+                filter=Q(pedido__criado_em__gte=inicio_dia, pedido__criado_em__lt=inicio_proximo_dia),
+            )
+        ).order_by("nome")
+
 
 class ClienteViewSet(AuditedModelViewSet):
     queryset = Cliente.objects.order_by("nome")
@@ -268,8 +292,55 @@ class ClienteViewSet(AuditedModelViewSet):
 
 
 class PedidoViewSet(AuditedModelViewSet):
-    queryset = Pedido.objects.select_related("cliente", "loja").order_by("-criado_em")
+    queryset = Pedido.objects.select_related("cliente", "loja").prefetch_related("pedidoitem_set__produto").order_by("-criado_em")
     serializer_class = PedidoSerializer
+
+    @action(detail=False, methods=["post"], url_path="com-itens")
+    def create_with_items(self, request):
+        from decimal import Decimal, InvalidOperation
+
+        lines = request.data.get("itens")
+        if not isinstance(lines, list) or not lines:
+            raise ValidationError({"itens": "Inclua pelo menos um produto no pedido."})
+
+        pedido_data = request.data.copy()
+        pedido_data.pop("itens", None)
+        serializer = self.get_serializer(data=pedido_data)
+        serializer.is_valid(raise_exception=True)
+
+        normalized_lines = []
+        for index, line in enumerate(lines, start=1):
+            if not isinstance(line, dict):
+                raise ValidationError({"itens": f"O item {index} está inválido."})
+            try:
+                product_id = int(line.get("produto"))
+                quantity = Decimal(str(line.get("quantidade")))
+            except (TypeError, ValueError, InvalidOperation):
+                raise ValidationError({"itens": f"Informe produto e quantidade válidos no item {index}."})
+            if quantity <= 0 or quantity != quantity.to_integral_value():
+                raise ValidationError({"itens": f"A quantidade do item {index} deve ser um inteiro maior que zero."})
+            try:
+                product = Produto.objects.get(pk=product_id, ativo=True)
+            except Produto.DoesNotExist:
+                raise ValidationError({"itens": f"O produto do item {index} não existe ou está inativo."})
+            normalized_lines.append((product, quantity))
+
+        with transaction.atomic():
+            set_audit_user(request.user.id)
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT dbo.fn_gerar_numero_pedido()")
+                number = cursor.fetchone()[0]
+            order = serializer.save(numero=number, usuario_id=request.user.id)
+            for product, quantity in normalized_lines:
+                PedidoItem.objects.create(
+                    pedido=order,
+                    produto=product,
+                    quantidade=quantity,
+                    preco_unitario=product.preco,
+                )
+
+        order = self.get_queryset().get(pk=order.pk)
+        return Response(self.get_serializer(order).data, status=status.HTTP_201_CREATED)
 
     def perform_create(self, serializer):
         with transaction.atomic():

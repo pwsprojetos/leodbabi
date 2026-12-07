@@ -53,7 +53,11 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}, retry 
   if (access) headers.set("Authorization", `Bearer ${access}`);
   let response: Response;
   try {
-    response = await fetch(`${API_ROOT}${path.startsWith("/") ? path : `/${path}`}`, { ...init, headers });
+    response = await fetch(`${API_ROOT}${path.startsWith("/") ? path : `/${path}`}`, {
+      ...init,
+      cache: init.cache ?? "no-store",
+      headers,
+    });
   } catch {
     throw new Error("Não foi possível acessar a API. Confira se o Django está rodando em http://127.0.0.1:8000.");
   }

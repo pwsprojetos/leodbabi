@@ -11,7 +11,7 @@ API REST em Django para o PostgreSQL `mercado_liverpoll`, usando o schema `dbo` 
 
 ## Instalar e iniciar (PowerShell)
 
-Depois do seed de demonstração, execute `sql/05_demo_order_history_dates.sql` no banco `mercado_liverpoll` para deixar os três pedidos de exemplo em dias anteriores e manter somente pedidos realmente criados hoje no KPI diário.
+Depois do seed de demonstração, execute `sql/05_demo_order_history_dates.sql` no banco `mercado_liverpoll` para colocar os registros de exemplo de pedidos, produtos, clientes e lojas em dias anteriores e manter no KPI diário somente os cadastros feitos hoje.
 
 ```powershell
 cd backend

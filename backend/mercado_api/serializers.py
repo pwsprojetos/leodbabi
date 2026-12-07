@@ -20,10 +20,15 @@ class ProdutoSerializer(serializers.ModelSerializer):
 
 
 class LojaSerializer(serializers.ModelSerializer):
+    pedidos_hoje = serializers.SerializerMethodField()
+
+    def get_pedidos_hoje(self, loja):
+        return getattr(loja, "pedidos_hoje", 0)
+
     class Meta:
         model = Loja
-        fields = ["id", "nome", "endereco", "responsavel_nome", "status", "ativo", "criado_em", "atualizado_em"]
-        read_only_fields = ["id", "criado_em", "atualizado_em"]
+        fields = ["id", "nome", "endereco", "responsavel_nome", "pedidos_hoje", "status", "ativo", "criado_em", "atualizado_em"]
+        read_only_fields = ["id", "pedidos_hoje", "criado_em", "atualizado_em"]
 
 
 class ClienteSerializer(serializers.ModelSerializer):
@@ -36,10 +41,17 @@ class ClienteSerializer(serializers.ModelSerializer):
 class PedidoSerializer(serializers.ModelSerializer):
     cliente_nome = serializers.ReadOnlyField(source="cliente.nome")
     loja_nome = serializers.ReadOnlyField(source="loja.nome")
+    itens_resumo = serializers.SerializerMethodField()
+
+    def get_itens_resumo(self, pedido):
+        return ", ".join(
+            f"{item.produto.nome} × {format(item.quantidade.normalize(), 'f')}"
+            for item in pedido.pedidoitem_set.all()
+        ) or "Sem itens"
 
     class Meta:
         model = Pedido
-        fields = ["id", "numero", "cliente", "cliente_nome", "loja", "loja_nome", "usuario_id", "promocao_id", "status", "forma_pagamento", "subtotal", "desconto", "total", "observacao", "pago_em", "criado_em", "atualizado_em"]
+        fields = ["id", "numero", "cliente", "cliente_nome", "loja", "loja_nome", "itens_resumo", "usuario_id", "promocao_id", "status", "forma_pagamento", "subtotal", "desconto", "total", "observacao", "pago_em", "criado_em", "atualizado_em"]
         read_only_fields = ["id", "numero", "usuario_id", "subtotal", "total", "pago_em", "criado_em", "atualizado_em"]
 
 
