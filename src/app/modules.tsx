@@ -1,7 +1,8 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useState } from "react";
 import { Bell, Check, ChevronRight, CircleHelp, ClipboardList, Copy, Mail, Megaphone, MessageSquare, Package, Pause, Play, Plus, Save, Send, Settings, ShieldCheck, Store, Tag, TicketPercent, Trash2, Users, Wallet, X } from "lucide-react";
+import { apiRequest } from "./api-client";
 
 export type SectionKey = "overview" | "orders" | "products" | "customers" | "stores" | "promotions" | "settings" | "help";
 
@@ -27,19 +28,19 @@ const modules: Record<Exclude<SectionKey, "overview">, ModuleConfig> = {
     title: "Produtos", description: "Controle o catálogo, preços e disponibilidade dos produtos.", icon: Package, action: "Novo produto",
     columns: ["Produto", "Categoria", "Estoque", "Preço", "Status"],
     rows: [["Leite integral Itambé 1L", "Laticínios", "12 un.", "R$ 5,99", "Baixo estoque"], ["Pão de forma Pullman", "Padaria", "7 un.", "R$ 9,49", "Baixo estoque"], ["Maçã Fuji kg", "Hortifruti", "18 kg", "R$ 8,90", "Disponível"]],
-    formTitle: "Cadastrar produto", fields: ["Nome do produto", "Categoria", "Preço", "Estoque inicial"],
+    formTitle: "Cadastrar produto", fields: ["SKU", "Nome do produto", "Categoria", "Preço", "Estoque inicial"],
   },
   customers: {
     title: "Clientes", description: "Gerencie os clientes e acompanhe o relacionamento com sua loja.", icon: Users, action: "Novo cliente",
     columns: ["Cliente", "Contato", "Pedidos", "Última compra", "Perfil"],
     rows: [["Mariana Costa", "mariana@email.com", "18", "Hoje", "Frequente"], ["Ricardo Alves", "ricardo@email.com", "7", "Ontem", "Regular"], ["Camila Oliveira", "camila@email.com", "24", "05/10/2026", "Frequente"], ["Joao Mendes", "joao@email.com", "11", "03/10/2026", "Regular"]],
-    formTitle: "Cadastrar cliente", fields: ["Nome completo", "E-mail", "Telefone", "Observações"],
+    formTitle: "Cadastrar cliente", fields: ["Nome completo", "E-mail", "Telefone"],
   },
   stores: {
     title: "Lojas", description: "Organize unidades, equipes e indicadores por loja.", icon: Store, action: "Nova loja",
     columns: ["Unidade", "Endereço", "Responsável", "Pedidos hoje", "Status"],
     rows: [["Unidade Jardins", "Av. Paulista, 100", "Ana Martins", "84", "Aberta"], ["Unidade Centro", "Rua Central, 45", "Paulo Lima", "61", "Aberta"]],
-    formTitle: "Cadastrar loja", fields: ["Nome da unidade", "Endereço", "Responsável", "Telefone"],
+    formTitle: "Cadastrar loja", fields: ["Nome da unidade", "Endereço", "Responsável", "Status"],
   },
   promotions: {
     title: "Promoções", description: "Crie campanhas e acompanhe o resultado das suas ofertas.", icon: Tag, action: "Nova promoção",
@@ -66,33 +67,79 @@ type SupportTicket = { id: string; subject: string; category: string; createdAt:
 export type UserPreferences = { defaultSalesPeriod: "7d" | "30d" | "year"; lowStockThreshold: number; notifications: { orders: boolean; stock: boolean; promotions: boolean } };
 export const defaultUserPreferences: UserPreferences = { defaultSalesPeriod: "7d", lowStockThreshold: 15, notifications: { orders: true, stock: true, promotions: true } };
 
+type ApiPage<T> = { results: T[] } | T[];
+type ApiRecord = Record<string, string | number | boolean | null>;
+type ModuleMetric = { registros: number; movimentacoes_hoje: number; status_operacao: string };
+const metricKeys: Partial<Record<SectionKey, string>> = {
+  orders: "pedidos",
+  products: "produtos",
+  customers: "clientes",
+  stores: "lojas",
+};
+function apiResults<T>(payload: ApiPage<T>): T[] {
+  if (Array.isArray(payload)) return payload;
+  if (payload && Array.isArray(payload.results)) return payload.results;
+  throw new Error("A API respondeu, mas o formato da lista de registros é inválido.");
+}
+const apiRoutes: Partial<Record<Exclude<SectionKey, "overview">, string>> = { orders: "pedidos", products: "produtos", customers: "clientes", stores: "lojas" };
+const money = (value: string | number | boolean | null) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(Number(value || 0));
+const decimalInput = (value: string) => value.includes(",") ? value.replace(/\./g, "").replace(",", ".") : value;
+
+function apiRow(section: string, item: ApiRecord): string[] {
+  if (section === "orders") return [String(item.numero || ""), String(item.cliente_nome || ""), String(item.loja_nome || ""), money(item.total), String(item.status || "")];
+  if (section === "products") {
+    const stock = Number(item.estoque_atual || 0);
+    const unit = String(item.unidade_medida || "un");
+    return [String(item.nome || ""), String(item.categoria_nome || ""), `${stock.toLocaleString("pt-BR")} ${unit}`, money(item.preco), !item.ativo ? "Inativo" : stock === 0 ? "Sem estoque" : stock <= 15 ? "Baixo estoque" : "Disponível"];
+  }
+  if (section === "customers") return [String(item.nome || ""), String(item.email || item.telefone || "—"), String(item.total_pedidos || 0), item.ultima_compra_em ? new Date(String(item.ultima_compra_em)).toLocaleDateString("pt-BR") : "—", Number(item.total_pedidos || 0) >= 15 ? "Frequente" : Number(item.total_pedidos || 0) <= 2 ? "Novo" : "Regular"];
+  return [String(item.nome || ""), String(item.endereco || ""), String(item.responsavel_nome || "—"), "—", String(item.status || "")];
+}
+
 function SettingsCenter() {
   const [preferences, setPreferences] = useState<UserPreferences>(defaultUserPreferences);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
   useEffect(() => {
-    const stored = window.localStorage.getItem("liverpoll-preferences");
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored) as Partial<UserPreferences>;
-        setPreferences({ ...defaultUserPreferences, ...parsed, notifications: { ...defaultUserPreferences.notifications, ...parsed.notifications } });
-      } catch { window.localStorage.removeItem("liverpoll-preferences"); }
-    }
+    const storedTheme = window.localStorage.getItem("liverpoll-theme") === "dark" ? "dark" : "light";
+    setTheme(storedTheme);
+    document.documentElement.dataset.theme = storedTheme;
+    apiRequest<{ periodo_grafico_dias: number; limite_estoque_baixo: number; notif_pedidos_vendas: boolean; notif_estoque_baixo: boolean }>("/preferences/").then(remote => setPreferences({
+      defaultSalesPeriod: remote.periodo_grafico_dias === 7 ? "7d" : remote.periodo_grafico_dias === 30 ? "30d" : "year",
+      lowStockThreshold: remote.limite_estoque_baixo,
+      notifications: { orders: remote.notif_pedidos_vendas, stock: remote.notif_estoque_baixo, promotions: true },
+    })).catch(cause => setError(cause instanceof Error ? cause.message : "Falha ao carregar preferências."));
   }, []);
-  function savePreferences(event: React.FormEvent<HTMLFormElement>) {
+  function changeTheme(value: "light" | "dark") {
+    setTheme(value);
+    window.localStorage.setItem("liverpoll-theme", value);
+    document.documentElement.dataset.theme = value;
+  }
+  async function savePreferences(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    window.localStorage.setItem("liverpoll-preferences", JSON.stringify(preferences));
-    window.dispatchEvent(new Event("liverpoll-preferences-updated"));
-    setSaved(true);
-    window.setTimeout(() => setSaved(false), 2500);
+    setError("");
+    try {
+      await apiRequest("/preferences/", { method: "PATCH", body: JSON.stringify({
+        periodo_grafico_dias: preferences.defaultSalesPeriod === "7d" ? 7 : preferences.defaultSalesPeriod === "30d" ? 30 : 90,
+        limite_estoque_baixo: preferences.lowStockThreshold,
+        notif_pedidos_vendas: preferences.notifications.orders,
+        notif_estoque_baixo: preferences.notifications.stock,
+      }) });
+      window.dispatchEvent(new Event("liverpoll-preferences-updated"));
+      setSaved(true);
+      window.setTimeout(() => setSaved(false), 2500);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Falha ao salvar preferências."); }
   }
   const toggle = (key: keyof UserPreferences["notifications"]) => setPreferences(current => ({ ...current, notifications: { ...current.notifications, [key]: !current.notifications[key] } }));
   return <div className="mx-auto max-w-[1200px] p-5 sm:p-8">
     <div className="mb-8"><div className="mb-2 flex items-center gap-2 text-sm font-medium text-[#16865b]"><Settings size={16} /> Configuração da conta</div><h2 className="text-[28px] font-extrabold tracking-[-.05em] sm:text-[32px]">Preferências</h2><p className="mt-2 text-sm text-[#849087]">Personalize o painel e escolha quais avisos aparecem para você.</p></div>
     <form onSubmit={savePreferences} className="space-y-5">
+      <section className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5 sm:p-7"><div className="mb-5 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#eef8e4] text-[#16865b]"><Settings size={19} /></div><div><h3 className="font-bold text-[#173c2c]">Aparência</h3><p className="mt-1 text-sm text-[#849087]">Escolha o tema visual do sistema.</p></div></div><label className="block max-w-md text-xs font-semibold text-[#526157]">Tema da interface<select value={theme} onChange={event => changeTheme(event.target.value as "light" | "dark")} className="mt-2 w-full rounded-xl border border-[#dfe7e1] bg-white px-3 py-3 text-sm font-normal outline-none focus:border-[#16865b]"><option value="light">Claro</option><option value="dark">Escuro</option></select><span className="mt-2 block font-normal text-[#849087]">A mudança é aplicada imediatamente e salva neste navegador.</span></label></section>
       <section className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5 sm:p-7"><div className="mb-5 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#eef8e4] text-[#16865b]"><Wallet size={19} /></div><div><h3 className="font-bold text-[#173c2c]">Visão geral</h3><p className="mt-1 text-sm text-[#849087]">Defina o período que o gráfico de vendas abre por padrão.</p></div></div><label className="block max-w-md text-xs font-semibold text-[#526157]">Período padrão do gráfico<select value={preferences.defaultSalesPeriod} onChange={event => setPreferences(current => ({ ...current, defaultSalesPeriod: event.target.value as UserPreferences["defaultSalesPeriod"] }))} className="mt-2 w-full rounded-xl border border-[#dfe7e1] bg-white px-3 py-3 text-sm font-normal outline-none focus:border-[#16865b]"><option value="7d">Últimos 7 dias</option><option value="30d">Últimos 30 dias</option><option value="year">Este ano</option></select><span className="mt-2 block font-normal text-[#849087]">A seleção também atualiza o gráfico ao salvar.</span></label></section>
       <section className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5 sm:p-7"><div className="mb-5 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#eef8e4] text-[#16865b]"><Package size={19} /></div><div><h3 className="font-bold text-[#173c2c]">Estoque</h3><p className="mt-1 text-sm text-[#849087]">Escolha a quantidade que define um produto como estoque baixo.</p></div></div><label className="block max-w-md text-xs font-semibold text-[#526157]">Avisar quando restarem<input type="number" min="0" max="100000" value={preferences.lowStockThreshold} onChange={event => setPreferences(current => ({ ...current, lowStockThreshold: Math.max(0, Number(event.target.value)) }))} className="mt-2 w-full rounded-xl border border-[#dfe7e1] px-3 py-3 text-sm font-normal outline-none focus:border-[#16865b]" /><span className="mt-2 block font-normal text-[#849087]">unidades ou menos. Esse limite controla o aviso de estoque baixo.</span></label></section>
       <section className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5 sm:p-7"><div className="mb-5 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#eef8e4] text-[#16865b]"><Bell size={19} /></div><div><h3 className="font-bold text-[#173c2c]">Notificações</h3><p className="mt-1 text-sm text-[#849087]">Ative apenas os avisos relevantes para sua operação.</p></div></div><div className="divide-y divide-[#eef2ef]">{([{ key: "orders", title: "Pedidos e vendas", description: "Novos pedidos, pagamentos e atualizações." }, { key: "stock", title: "Estoque baixo", description: "Produtos que atingiram o limite configurado acima." }, { key: "promotions", title: "Promoções", description: "Atualizações e resultados das campanhas." }] as const).map(item => <label key={item.key} className="flex cursor-pointer items-center justify-between gap-4 py-4 first:pt-0 last:pb-0"><span><strong className="block text-sm text-[#304b3c]">{item.title}</strong><span className="mt-1 block text-xs text-[#849087]">{item.description}</span></span><input type="checkbox" checked={preferences.notifications[item.key]} onChange={() => toggle(item.key)} className="h-5 w-5 accent-[#16865b]" /></label>)}</div></section>
-      <div className="flex flex-col-reverse items-stretch justify-between gap-3 sm:flex-row sm:items-center"><p role="status" className="text-sm text-[#16865b]">{saved ? "Preferências salvas e aplicadas." : "As alterações só entram em vigor depois de salvar."}</p><button className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-5 py-3 text-sm font-bold text-white hover:bg-[#24533e]"><Save size={16} />{saved ? "Salvo" : "Salvar preferências"}</button></div>
+      <div className="flex flex-col-reverse items-stretch justify-between gap-3 sm:flex-row sm:items-center"><p role={error ? "alert" : "status"} className={`text-sm ${error ? "text-[#a34d45]" : "text-[#16865b]"}`}>{error || (saved ? "Preferências salvas e aplicadas." : "O tema é aplicado imediatamente; os demais ajustes entram após salvar.")}</p><button className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-5 py-3 text-sm font-bold text-white hover:bg-[#24533e]"><Save size={16} />{saved ? "Salvo" : "Salvar preferências"}</button></div>
     </form>
   </div>;
 }
@@ -278,15 +325,39 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
   const config = modules[section];
   const Icon = config.icon;
   const activeLabel = section === "products" ? "Produtos cadastrados" : section === "stores" ? "Lojas cadastradas" : "Registros ativos";
-  const activeTotal = section === "orders" ? "1.520" : section === "products" ? "846" : section === "stores" ? "12" : "3.842";
-  const dailyTotal = section === "orders" ? "240" : section === "products" ? "64" : section === "stores" ? "3" : section === "customers" ? "28" : "184";
   const [popupOpen, setPopupOpen] = useState(false);
   const [saved, setSaved] = useState(false);
   const storageKey = `liverpoll-${section}-records`;
   const [rows, setRows] = useState(config.rows);
+  const endpoint = apiRoutes[section];
+  const [moduleMetric, setModuleMetric] = useState<ModuleMetric | null>(null);
+  const activeTotal = moduleMetric ? String(moduleMetric.registros) : endpoint ? "-" : String(rows.length);
   const [loaded, setLoaded] = useState(false);
+  const [remoteRecords, setRemoteRecords] = useState<ApiRecord[]>([]);
+  const [apiError, setApiError] = useState("");
+
+  async function reloadFromApi() {
+    if (!endpoint) return;
+    const [page, dashboard] = await Promise.all([
+      apiRequest<ApiPage<ApiRecord>>(`/${endpoint}/`),
+      apiRequest<{ modulos: Record<string, ModuleMetric> }>("/dashboard/?dias=7"),
+    ]);
+    const records = apiResults(page);
+    setRemoteRecords(records);
+    setRows(records.map(record => apiRow(section, record)));
+    const metricKey = metricKeys[section];
+    setModuleMetric(metricKey ? dashboard.modulos[metricKey] ?? null : null);
+    setLoaded(true);
+  }
 
   useEffect(() => {
+    if (endpoint) {
+      reloadFromApi().catch(cause => {
+        setApiError(cause instanceof Error ? cause.message : "Falha ao carregar os registros da API.");
+        setLoaded(true);
+      });
+      return;
+    }
     const stored = window.localStorage.getItem(storageKey);
     if (stored) {
       try {
@@ -297,7 +368,7 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
       } catch { window.localStorage.removeItem(storageKey); }
     }
     setLoaded(true);
-  }, [storageKey]);
+  }, [storageKey, endpoint]);
 
   useEffect(() => {
     if (!createRequest || section === "help" || section === "promotions") return;
@@ -306,12 +377,49 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
   }, [createRequest, onCreateHandled, section]);
 
   useEffect(() => {
-    if (loaded) window.localStorage.setItem(storageKey, JSON.stringify(rows));
-  }, [loaded, rows, storageKey]);
+    if (loaded && !endpoint) window.localStorage.setItem(storageKey, JSON.stringify(rows));
+  }, [endpoint, loaded, rows, storageKey]);
 
-  function submit(event: React.FormEvent<HTMLFormElement>) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = Array.from(new FormData(event.currentTarget).values()).map(value => String(value).trim());
+    if (endpoint) {
+      setApiError("");
+      try {
+        if (section === "customers") {
+          const [nome, email, telefone] = values;
+          await apiRequest("/clientes/", { method: "POST", body: JSON.stringify({ nome, email, telefone }) });
+        } else if (section === "stores") {
+          const [nome, endereco, responsavel_nome, status] = values;
+          await apiRequest("/lojas/", { method: "POST", body: JSON.stringify({ nome, endereco, responsavel_nome, status }) });
+        } else if (section === "products") {
+          const [sku, nome, categoryName, price, openingStock] = values;
+          const categoryPage = await apiRequest<ApiPage<ApiRecord>>("/categorias/");
+          const category = apiResults(categoryPage).find(item => String(item.nome).toLocaleLowerCase() === categoryName.toLocaleLowerCase());
+          if (!category) throw new Error(`Categoria "${categoryName}" não encontrada no banco.`);
+          const created = await apiRequest<ApiRecord>("/produtos/", { method: "POST", body: JSON.stringify({ sku, nome, categoria: category.id, preco: decimalInput(price), unidade_medida: "un" }) });
+          const amount = Number(decimalInput(openingStock));
+          if (amount > 0) await apiRequest(`/produtos/${created.id}/movimentar-estoque/`, { method: "POST", body: JSON.stringify({ tipo: "ENTRADA", quantidade: amount, motivo: "Estoque inicial do produto" }) });
+        } else if (section === "orders") {
+          const [customerName, storeName, productName, quantityInput] = values;
+          const [customerPage, storePage, productPage] = await Promise.all([
+            apiRequest<ApiPage<ApiRecord>>("/clientes/"), apiRequest<ApiPage<ApiRecord>>("/lojas/"), apiRequest<ApiPage<ApiRecord>>("/produtos/"),
+          ]);
+          const customer = apiResults(customerPage).find(item => String(item.nome).toLocaleLowerCase() === customerName.toLocaleLowerCase());
+          const store = apiResults(storePage).find(item => String(item.nome).toLocaleLowerCase() === storeName.toLocaleLowerCase());
+          const product = apiResults(productPage).find(item => String(item.nome).toLocaleLowerCase() === productName.toLocaleLowerCase());
+          if (!customer || !store || !product) throw new Error("Confira se cliente, loja e produto existem no banco de dados.");
+          const order = await apiRequest<ApiRecord>("/pedidos/", { method: "POST", body: JSON.stringify({ cliente: customer.id, loja: store.id, status: "Pendente" }) });
+          await apiRequest("/itens-pedido/", { method: "POST", body: JSON.stringify({ pedido: order.id, produto: product.id, quantidade: Number(decimalInput(quantityInput)), preco_unitario: product.preco }) });
+        }
+        await reloadFromApi();
+        setSaved(true);
+        window.setTimeout(() => { setPopupOpen(false); setSaved(false); }, 900);
+      } catch (cause) {
+        setApiError(cause instanceof Error ? cause.message : "Não foi possível salvar o registro.");
+      }
+      return;
+    }
     const newRow = values.slice(0, config.columns.length).map((value, index) => value || (index === 0 ? "Novo registro" : "—"));
     while (newRow.length < config.columns.length) newRow.push("—");
     if (section === "customers") {
@@ -334,8 +442,9 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
       <div><div className="mb-2 flex items-center gap-2 text-sm font-medium text-[#16865b]"><Icon size={16} /> Núcleo operacional</div><h2 className="text-[28px] font-extrabold tracking-[-.05em] sm:text-[32px]">{config.title}</h2><p className="mt-2 text-sm text-[#849087]">{config.description}</p></div>
       <button onClick={() => setPopupOpen(true)} className="flex items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-4 py-2.5 text-sm font-semibold text-white shadow-sm"><Plus size={16} /> {config.action}</button>
     </div>
-    <div className="mb-6 grid gap-4 sm:grid-cols-3"><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">{activeLabel}</p><strong className="mt-2 block text-2xl">{activeTotal}</strong></div><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">Movimentações hoje</p><strong className="mt-2 block text-2xl">{dailyTotal}</strong></div><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">Status da operação</p><strong className="mt-2 block text-2xl text-[#16865b]">Normal</strong></div></div>
+    {apiError && <p role="alert" className="mb-5 rounded-xl bg-[#fff1ee] p-3 text-sm text-[#a34d45]">{apiError}</p>}
+    <div className="mb-6 grid gap-4 sm:grid-cols-3"><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">{activeLabel}</p><strong className="mt-2 block text-2xl">{activeTotal}</strong></div><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">Movimentações hoje</p><strong className="mt-2 block text-2xl">{moduleMetric ? moduleMetric.movimentacoes_hoje.toLocaleString("pt-BR") : "-"}</strong></div><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">Status da operação</p><strong className="mt-2 block text-2xl text-[#16865b]">{moduleMetric?.status_operacao ?? "-"}</strong></div></div>
     <section className="soft-shadow overflow-hidden rounded-2xl border border-[#e9eeeb] bg-white"><div className="flex items-center justify-between border-b border-[#eef2ef] p-5 sm:p-6"><div><h3 className="text-base font-bold">Registros recentes</h3><p className="mt-1 text-xs text-[#849087]">Atualizações do núcleo de {config.title.toLowerCase()}</p></div><button onClick={() => setPopupOpen(true)} className="text-xs font-bold text-[#16865b]">Adicionar <ChevronRight className="ml-1 inline" size={13} /></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left"><thead><tr className="border-b border-[#eef2ef] text-[11px] uppercase tracking-wider text-[#9ca9a1]">{config.columns.map(column => <th key={column} className="px-6 py-3 font-semibold">{column}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={`${row[0]}-${rowIndex}`} className="border-b border-[#f1f4f2] last:border-0">{row.map((cell, index) => <td key={`${row[0]}-${index}`} className={`px-6 py-4 text-xs ${index === 0 ? "font-bold" : "text-[#718077]"}`}>{cell}</td>)}</tr>)}</tbody></table></div></section>
-    {popupOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#173c2c]/40 p-4" role="dialog" aria-modal="true"><form onSubmit={submit} className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-6 flex items-start justify-between"><div><h3 className="text-lg font-extrabold">{config.formTitle}</h3><p className="mt-1 text-xs text-[#849087]">Preencha os dados para continuar.</p></div><button type="button" onClick={() => setPopupOpen(false)} aria-label="Fechar popup" className="rounded-lg p-1 text-[#849087] hover:bg-[#f1f5f1]"><X size={19} /></button></div><div className="grid gap-4 sm:grid-cols-2">{config.fields.map(field => <label key={field} className="text-xs font-semibold text-[#526157]">{field}<input required className="mt-2 w-full rounded-xl border border-[#dfe7e1] px-3 py-2.5 text-sm font-normal outline-none focus:border-[#16865b]" placeholder={`Informe ${field.toLowerCase()}`} /></label>)}</div><button className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-4 py-3 text-sm font-bold text-white">{saved ? <><Check size={17} /> Salvo com sucesso</> : <><Save size={17} /> Salvar</>}</button></form></div>}
+    {popupOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#173c2c]/40 p-4" role="dialog" aria-modal="true"><form onSubmit={submit} className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl"><div className="mb-6 flex items-start justify-between"><div><h3 className="text-lg font-extrabold">{config.formTitle}</h3><p className="mt-1 text-xs text-[#849087]">Preencha os dados para continuar.</p></div><button type="button" onClick={() => setPopupOpen(false)} aria-label="Fechar popup" className="rounded-lg p-1 text-[#849087] hover:bg-[#f1f5f1]"><X size={19} /></button></div><div className="grid gap-4 sm:grid-cols-2">{config.fields.map(field => <label key={field} className="text-xs font-semibold text-[#526157]">{field}<input name={field} required className="mt-2 w-full rounded-xl border border-[#dfe7e1] px-3 py-2.5 text-sm font-normal outline-none focus:border-[#16865b]" placeholder={`Informe ${field.toLowerCase()}`} /></label>)}</div><button className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-4 py-3 text-sm font-bold text-white">{saved ? <><Check size={17} /> Salvo com sucesso</> : <><Save size={17} /> Salvar</>}</button></form></div>}
   </div>;
 }
