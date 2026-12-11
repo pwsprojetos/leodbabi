@@ -295,6 +295,24 @@ class PedidoViewSet(AuditedModelViewSet):
     queryset = Pedido.objects.select_related("cliente", "loja").prefetch_related("pedidoitem_set__produto").order_by("-criado_em")
     serializer_class = PedidoSerializer
 
+    @action(detail=True, methods=["patch"], url_path="status")
+    def atualizar_status(self, request, pk=None):
+        pedido = self.get_object()
+        novo_status = str(request.data.get("status", "")).strip()
+        status_permitidos = {"Pendente", "Separando", "Pago", "Enviado", "Entregue", "Cancelado"}
+        if novo_status not in status_permitidos:
+            raise ValidationError({"status": "Selecione um status válido para o pedido."})
+
+        with transaction.atomic():
+            set_audit_user(request.user.id)
+            pedido.status = novo_status
+            if novo_status == "Pago" and pedido.pago_em is None:
+                pedido.pago_em = timezone.now()
+            pedido.save()
+
+        pedido = self.get_queryset().get(pk=pedido.pk)
+        return Response(self.get_serializer(pedido).data)
+
     @action(detail=False, methods=["post"], url_path="com-itens")
     def create_with_items(self, request):
         from decimal import Decimal, InvalidOperation

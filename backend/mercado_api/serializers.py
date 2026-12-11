@@ -13,6 +13,17 @@ class CategoriaSerializer(serializers.ModelSerializer):
 class ProdutoSerializer(serializers.ModelSerializer):
     categoria_nome = serializers.ReadOnlyField(source="categoria.nome")
 
+    def validate_sku(self, value):
+        sku = value.strip()
+        duplicates = Produto.objects.filter(sku__iexact=sku)
+        if self.instance is not None:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError(
+                "Este SKU já está cadastrado. Selecione o produto existente ou informe outro SKU."
+            )
+        return sku
+
     class Meta:
         model = Produto
         fields = ["id", "sku", "nome", "categoria", "categoria_nome", "preco", "unidade_medida", "estoque_atual", "ativo", "criado_em", "atualizado_em"]

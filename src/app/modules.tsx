@@ -86,7 +86,7 @@ const money = (value: string | number | boolean | null) => new Intl.NumberFormat
 const decimalInput = (value: string) => value.includes(",") ? value.replace(/\./g, "").replace(",", ".") : value;
 
 function apiRow(section: string, item: ApiRecord): string[] {
-  if (section === "orders") return [String(item.numero || ""), String(item.cliente_nome || ""), String(item.loja_nome || ""), String(item.itens_resumo || "Sem itens"), money(item.total), String(item.status || "")];
+  if (section === "orders") return [String(item.numero || ""), String(item.cliente_nome || ""), String(item.loja_nome || ""), String(item.itens_resumo || "Sem itens"), money(item.total), item.status === "Separando" ? "Preparando" : String(item.status || "")];
   if (section === "products") {
     const stock = Number(item.estoque_atual || 0);
     const unit = String(item.unidade_medida || "un");
@@ -334,6 +334,7 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
   const activeTotal = moduleMetric ? String(moduleMetric.registros) : endpoint ? "-" : String(rows.length);
   const [loaded, setLoaded] = useState(false);
   const [remoteRecords, setRemoteRecords] = useState<ApiRecord[]>([]);
+  const [updatingOrderId, setUpdatingOrderId] = useState<number | null>(null);
   const [apiError, setApiError] = useState("");
   const [optionsError, setOptionsError] = useState("");
   const [formChoices, setFormChoices] = useState<{ customers: ApiRecord[]; stores: ApiRecord[]; products: ApiRecord[]; categories: ApiRecord[] }>({ customers: [], stores: [], products: [], categories: [] });
@@ -354,6 +355,23 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
     const metricKey = metricKeys[section];
     setModuleMetric(metricKey ? dashboard.modulos[metricKey] ?? null : null);
     setLoaded(true);
+  }
+
+  async function updateOrderStatus(orderId: number, statusValue: string) {
+    setApiError("");
+    setUpdatingOrderId(orderId);
+    try {
+      await apiRequest(`/pedidos/${orderId}/status/`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: statusValue }),
+      });
+      await reloadFromApi();
+    } catch (cause) {
+      setApiError(cause instanceof Error ? cause.message : "Falha ao atualizar o status do pedido.");
+      await reloadFromApi().catch(() => undefined);
+    } finally {
+      setUpdatingOrderId(null);
+    }
   }
 
   useEffect(() => {
@@ -469,6 +487,9 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
           const price = String(formData.get("Preço") || "").trim();
           const openingStock = String(formData.get("Estoque inicial") || "0").trim();
           if (!sku) throw new Error("Informe um SKU para o produto.");
+          if (!selectedProduct && formChoices.products.some(item => String(item.sku || "").trim().toLocaleLowerCase() === sku.toLocaleLowerCase())) {
+            throw new Error(`O SKU ${sku} já está cadastrado. Selecione-o na lista para atualizar o produto ou informe outro SKU.`);
+          }
           let categoryId: number;
           if (categorySelection === "nova") {
             const categoryName = String(formData.get("Nova categoria") || "").trim();
@@ -560,7 +581,7 @@ export function SectionModule({ section, createRequest = 0, onCreateHandled }: {
     </div>
     {apiError && <p role="alert" className="mb-5 rounded-xl bg-[#fff1ee] p-3 text-sm text-[#a34d45]">{apiError}</p>}
     <div className="mb-6 grid gap-4 sm:grid-cols-3"><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">{activeLabel}</p><strong className="mt-2 block text-2xl">{activeTotal}</strong></div><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">Movimentações hoje</p><strong className="mt-2 block text-2xl">{moduleMetric ? moduleMetric.movimentacoes_hoje.toLocaleString("pt-BR") : "-"}</strong></div><div className="soft-shadow rounded-2xl border border-[#e9eeeb] bg-white p-5"><p className="text-sm text-[#849087]">Status da operação</p><strong className="mt-2 block text-2xl text-[#16865b]">{moduleMetric?.status_operacao ?? "-"}</strong></div></div>
-    <section className="soft-shadow overflow-hidden rounded-2xl border border-[#e9eeeb] bg-white"><div className="flex items-center justify-between border-b border-[#eef2ef] p-5 sm:p-6"><div><h3 className="text-base font-bold">Registros recentes</h3><p className="mt-1 text-xs text-[#849087]">Atualizações do núcleo de {config.title.toLowerCase()}</p></div><button onClick={openForm} className="text-xs font-bold text-[#16865b]">Adicionar <ChevronRight className="ml-1 inline" size={13} /></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left"><thead><tr className="border-b border-[#eef2ef] text-[11px] uppercase tracking-wider text-[#9ca9a1]">{config.columns.map(column => <th key={column} className="px-6 py-3 font-semibold">{column}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={`${row[0]}-${rowIndex}`} className="border-b border-[#f1f4f2] last:border-0">{row.map((cell, index) => <td key={`${row[0]}-${index}`} className={`px-6 py-4 text-xs ${index === 0 ? "font-bold" : "text-[#718077]"}`}>{cell}</td>)}</tr>)}</tbody></table></div></section>
+    <section className="soft-shadow overflow-hidden rounded-2xl border border-[#e9eeeb] bg-white"><div className="flex items-center justify-between border-b border-[#eef2ef] p-5 sm:p-6"><div><h3 className="text-base font-bold">Registros recentes</h3><p className="mt-1 text-xs text-[#849087]">Atualizações do núcleo de {config.title.toLowerCase()}</p></div><button onClick={openForm} className="text-xs font-bold text-[#16865b]">Adicionar <ChevronRight className="ml-1 inline" size={13} /></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-left"><thead><tr className="border-b border-[#eef2ef] text-[11px] uppercase tracking-wider text-[#9ca9a1]">{config.columns.map(column => <th key={column} className="px-6 py-3 font-semibold">{column}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={`${row[0]}-${rowIndex}`} className="border-b border-[#f1f4f2] last:border-0">{row.map((cell, index) => <td key={`${row[0]}-${index}`} className={`px-6 py-4 text-xs ${index === 0 ? "font-bold" : "text-[#718077]"}`}>{section === "orders" && index === 5 && endpoint ? <select aria-label={`Status do pedido ${row[0]}`} value={String(remoteRecords[rowIndex]?.status === "Separando" ? "Preparando" : remoteRecords[rowIndex]?.status || cell)} disabled={updatingOrderId === Number(remoteRecords[rowIndex]?.id)} onChange={event => { const record = remoteRecords[rowIndex]; if (record) void updateOrderStatus(Number(record.id), event.target.value === "Preparando" ? "Separando" : event.target.value); }} className="rounded-lg border border-[#dfe7e1] bg-white px-2 py-1.5 text-xs text-[#304b3c] outline-none focus:border-[#16865b] disabled:opacity-60"><option value="Pendente">Pendente</option><option value="Preparando">Preparando</option><option value="Pago">Pago</option><option value="Enviado">Enviado</option><option value="Entregue">Entregue</option><option value="Cancelado">Cancelado</option></select> : cell}</td>)}</tr>)}</tbody></table></div></section>
     {popupOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#173c2c]/40 p-4" role="dialog" aria-modal="true"><form onSubmit={submit} className={`w-full ${section === "orders" ? "max-w-2xl" : "max-w-lg"} rounded-2xl bg-white p-6 shadow-2xl`}><div className="mb-6 flex items-start justify-between"><div><h3 className="text-lg font-extrabold">{section === "products" && skuSelection !== "novo" ? "Atualizar produto" : config.formTitle}</h3><p className="mt-1 text-xs text-[#849087]">Preencha os dados para continuar.</p></div><button type="button" onClick={() => setPopupOpen(false)} aria-label="Fechar popup" className="rounded-lg p-1 text-[#849087] hover:bg-[#f1f5f1]"><X size={19} /></button></div><div>{optionsError && <p role="alert" className="mb-4 rounded-xl bg-[#fff1ee] p-3 text-sm text-[#a34d45]">{optionsError}</p>}{formChoicesLoading && (section === "orders" || section === "products") && <p className="mb-3 text-xs text-[#849087]">Carregando opções cadastradas...</p>}<div className="grid gap-4 sm:grid-cols-2">{config.fields.map(renderConfigField)}{section === "orders" && <div className="sm:col-span-2"><div className="mb-3 flex items-center justify-between gap-3"><p className="text-xs font-semibold text-[#526157]">Produtos do pedido</p><button type="button" onClick={() => setOrderItems(current => [...current, { productId: "", quantity: "1" }])} className="rounded-lg border border-[#dfe7e1] px-3 py-2 text-xs font-semibold text-[#16865b]">+ Adicionar produto</button></div><div className="space-y-3">{orderItems.map((line, index) => <div key={index} className="grid grid-cols-[minmax(0,1fr)_100px_36px] items-end gap-2"><label className="text-xs font-semibold text-[#526157]">Produto<select required value={line.productId} disabled={formChoicesLoading} onChange={event => setOrderItems(current => current.map((item, itemIndex) => itemIndex === index ? { ...item, productId: event.target.value } : item))} className="mt-2 w-full rounded-xl border border-[#dfe7e1] bg-white px-3 py-2.5 text-sm font-normal outline-none focus:border-[#16865b] disabled:opacity-60"><option value="">Selecione o produto</option>{formChoices.products.filter(item => item.ativo !== false).map(item => <option key={String(item.id)} value={String(item.id)}>{String(item.nome || "")}</option>)}</select></label><label className="text-xs font-semibold text-[#526157]">Quantidade<input type="number" min="1" step="1" inputMode="numeric" required value={line.quantity} onChange={event => setOrderItems(current => current.map((item, itemIndex) => itemIndex === index ? { ...item, quantity: event.target.value } : item))} className="mt-2 w-full rounded-xl border border-[#dfe7e1] px-3 py-2.5 text-sm font-normal outline-none focus:border-[#16865b]" /></label><button type="button" aria-label={`Remover produto ${index + 1}`} disabled={orderItems.length === 1} onClick={() => setOrderItems(current => current.filter((_, itemIndex) => itemIndex !== index))} className="mb-1 flex h-9 w-9 items-center justify-center rounded-lg border border-[#dfe7e1] text-[#849087] disabled:opacity-40"><Trash2 size={15} /></button></div>)}</div></div>}</div></div><button className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[#173c2c] px-4 py-3 text-sm font-bold text-white">{saved ? <><Check size={17} /> Salvo com sucesso</> : <><Save size={17} /> Salvar</>}</button></form></div>}
   </div>;
 }
